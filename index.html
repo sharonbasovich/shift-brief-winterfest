@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shift Brief · Winter closure handoff</title>
+<style>
+*{box-sizing:border-box} :root{background:#101e2f;color:#f2f6fb;font-family:system-ui,sans-serif;line-height:1.5}
+body{margin:0}main{max-width:72rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
+h1{font:700 clamp(2.3rem,9vw,5rem)/1.05 Georgia,serif;margin:.21em 0}h2{margin:0 0 .35em}
+p{max-width:57ch;margin:.4em 0 1em}.eyebrow{color:#9eeada;font-weight:800;text-transform:uppercase;letter-spacing:.12em;font-size:.79rem}
+.desk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.85fr);gap:1rem}
+section{background:#182a40;border:1px solid #4d657e;border-radius:1rem;padding:clamp(1rem,3vw,1.5rem);min-width:0}
+label{display:block;font-weight:bold}select,button,input{font:inherit}
+button,select{color:#f2f6fb;background:#263d55;border:1px solid #92abc0;border-radius:.5rem;min-height:44px;padding:.35em .7em}
+button:not(:disabled){cursor:pointer}button:disabled{opacity:.55}
+select{margin:.4em 0 .85em;max-width:100%}input{inline-size:1.2rem;block-size:1.2rem;accent-color:#a2f1d7}
+:focus-visible{outline:3px solid #ffd598;outline-offset:4px}
+.report{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.45rem .7rem;padding:.65rem;border-top:1px solid #55708a}
+.note{color:#c6d7e7;font-size:.9rem}.ready{border-left:4px solid #a2f1d7;padding-left:.7rem}
+.wait{border-left:4px solid #ffd598;padding-left:.7rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101e2f;padding:.75rem;border-radius:.5rem;font:inherit}
+@media(max-width:46rem){.desk{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main><div class="eyebrow">Winter operations / training exercise</div>
+<h1>Don’t hand off a rumour.</h1>
+<p>Turn conflicting entrance updates into a shift brief. Only current, verified facilities reports can produce an actionable instruction. This is a fictional drill, not live emergency information.</p>
+<div class="desk">
+<section aria-labelledby="review"><h2 id="review">Review the updates</h2><label for="scenario">Exercise</label><select id="scenario"><option value="morning">Morning closure</option><option value="change">Conflicting updates</option></select><div id="reports"></div></section>
+<section aria-labelledby="handoff"><h2 id="handoff">Next-shift brief</h2><p id="decision" aria-live="polite" aria-atomic="true"></p><pre id="copy"></pre><button id="export" type="button" disabled>Download verified brief</button><p class="note">The drill evaluates records at 09:00. Newer or conflicting verified evidence is not hidden by leaving a box unchecked.</p></section>
+</div></main>
+<script id="engine">
+const EXERCISES={
+ morning:[
+  {id:'D-071',minute:480,until:540,source:'Facilities log',checked:true,state:'open',entrance:'North',note:'Early opening report, expires at 09:00.'},
+  {id:'D-094',fallback:'South',minute:523,until:630,source:'Facilities log',checked:true,state:'closed',entrance:'North',note:'North closed for snow clearing; designated access is South.'},
+  {id:'D-101',minute:533,until:630,source:'Public chat',checked:false,state:'open',entrance:'North',note:'Someone thinks North reopened; no facilities confirmation.'}],
+ change:[
+  {id:'D-112',fallback:'South',minute:520,until:630,source:'Facilities log',checked:true,state:'closed',entrance:'North',note:'Facilities closes North and designates South.'},
+  {id:'D-113',minute:520,until:630,source:'Facilities field team',checked:true,state:'open',entrance:'North',note:'The field team reports North open at the same time.'},
+  {id:'D-125',fallback:'South',minute:535,until:650,source:'Facilities dispatch',checked:true,state:'closed',entrance:'North',note:'Dispatch resolves the conflict; North closed, South designated.'}]
+};
+const clock=540;
+const NEXT_ROLE={morning:'Incoming facilities shift lead',change:'Incoming facilities duty lead'};
+function resolve(rows, selected, now=clock, nextRole='Incoming facilities reviewer'){
+ const chosen=rows.filter(r=>selected.has(r.id));
+ const isCurrent=r=>r.checked && r.minute<=now && r.until>now;
+ const eligible=chosen.filter(isCurrent);
+ const ignored=chosen.length-eligible.length;
+ if(!eligible.length)return {kind:'hold',ignored,text:'Hold: no current verified report selected. Check with Facilities before giving directions.'};
+ const reviewedTime=Math.max(...eligible.map(r=>r.minute));
+ const reviewedLayer=rows.filter(r=>isCurrent(r)&&r.minute===reviewedTime).sort((a,b)=>a.id.localeCompare(b.id));
+ const fallbackOf=r=>r.state==='closed'?String(r.fallback||'').trim():'';
+ const conflict=xs=>new Set(xs.map(x=>JSON.stringify([x.entrance,x.state,fallbackOf(x)]))).size!==1;
+ const conflictResult=xs=>({kind:'conflict',ignored,text:'Hold: current facilities reports disagree ('+xs.map(x=>x.id).join(', ')+'). Review any resolution before giving directions.'});
+ if(conflict(reviewedLayer))return conflictResult(reviewedLayer);
+ const latest=Math.max(...rows.filter(isCurrent).map(r=>r.minute));
+ const current=rows.filter(r=>isCurrent(r)&&r.minute===latest).sort((a,b)=>a.id.localeCompare(b.id));
+ if(conflict(current))return conflictResult(current);
+ if(current.some(r=>!selected.has(r.id)))return {kind:'hold',ignored,text:'Hold: review the newest verified update ('+current.map(x=>x.id).join(', ')+') first.'};
+ const x=current[0], expiry=Math.min(...current.map(y=>y.until));
+ const fallback=fallbackOf(x);
+ if(x.state==='closed'&&(!fallback||fallback===x.entrance))return {kind:'hold',ignored,text:'Hold: the verified closure does not identify a different drill entrance. Reconfirm with Facilities.'};
+ const until=[Math.floor(expiry/60),expiry%60].map(n=>String(n).padStart(2,'0')).join(':');
+ const action=x.state==='closed' ? x.entrance+' entrance closed in this drill. Recorded drill alternative: '+fallback+'.' : x.entrance+' entrance open in this drill.';
+ return {kind:'ready',ignored,text:action,brief:['TRAINING ONLY · Not live information',action,'Evidence source: '+current.map(y=>y.id+' ('+y.source+')').join(', ')+'.','Next action owner: '+nextRole+'.','Reconfirm by '+until+'.','Status: Pending incoming shift verification.'].join('\n')};
+}
+</script>
+<script>
+const scenario=document.getElementById('scenario'), reports=document.getElementById('reports'), status=document.getElementById('decision'), copy=document.getElementById('copy'), save=document.getElementById('export');
+let items=[], current;
+function recompute(){
+ current=resolve(EXERCISES[scenario.value],new Set(items.filter(x=>x.checked).map(x=>x.value)),clock,NEXT_ROLE[scenario.value]);
+ status.textContent=current.text+(current.ignored ? ' Ignored '+current.ignored+' expired or unverified update'+(current.ignored===1?'':'s')+'.':'');
+ status.className=current.kind==='ready'?'ready':'wait';copy.textContent=current.brief||'No verified brief to pass on.';
+ save.disabled=current.kind!=='ready';
+}
+function mount(){
+ const make=r=>{
+  const row=document.createElement('label');row.className='report';
+  const box=document.createElement('input');box.type='checkbox';box.value=r.id;
+  box.addEventListener('change',recompute);items.push(box);
+  const label=document.createElement('span');
+  label.textContent=r.id+' · '+r.source+' · '+r.note;
+  row.append(box,label);return row;
+ };
+ items=[];reports.replaceChildren(...EXERCISES[scenario.value].map(make));recompute();
+}
+scenario.addEventListener('change',mount);
+save.addEventListener('click',()=>{
+ if(!current?.brief)return;
+ const url=URL.createObjectURL(new Blob([current.brief+'\n'],{type:'text/plain'}));
+ const a=document.createElement('a');a.href=url;a.download='winter-shift-drill.txt';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),0);
+});
+mount();
+</script></html>
